@@ -233,10 +233,97 @@ def _task_context(task):
     return " • ".join(p for p in parts if p) or "Inbox"
 
 
-def build_top3(jobs, projects, tasks, today):
-    """One P1 per lane — the morning rule: 1 submit • 1 code • 1 study."""
+def _nth_weekday(year, month, weekday, n):
+    first = dt.date(year, month, 1)
+    offset = (weekday - first.weekday()) % 7
+    return first + dt.timedelta(days=offset + 7 * (n - 1))
+
+
+def _easter_sunday(year):
+    """Gregorian Easter Sunday (Meeus/Jones/Butcher)."""
+    a = year % 19
+    b, c = divmod(year, 100)
+    d, e = divmod(b, 4)
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i, k = divmod(c, 4)
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return dt.date(year, month, day)
+
+
+def _next_free_weekday(day, taken):
+    while day.weekday() >= 5 or day in taken:
+        day += dt.timedelta(days=1)
+    return day
+
+
+def public_holiday(day):
+    """Australian national + Victorian public holiday name for `day`, or None."""
+    year = day.year
+    easter = _easter_sunday(year)
+    holidays = {}
+
+    def add(date, name):
+        holidays.setdefault(date, name)
+
+    def add_fixed(date, name):
+        add(date, name)
+        if date.weekday() >= 5:
+            add(_next_free_weekday(date + dt.timedelta(days=1), set(holidays)),
+                f"{name} (observed)")
+
+    add_fixed(dt.date(year, 1, 1), "New Year's Day")
+    add_fixed(dt.date(year, 1, 26), "Australia Day")
+    add(_nth_weekday(year, 3, 0, 2), "Labour Day")
+    add(easter - dt.timedelta(days=2), "Good Friday")
+    add(easter - dt.timedelta(days=1), "Easter Saturday")
+    add(easter, "Easter Sunday")
+    add(easter + dt.timedelta(days=1), "Easter Monday")
+    add(dt.date(year, 4, 25), "ANZAC Day")
+    add(_nth_weekday(year, 6, 0, 2), "King's Birthday")
+    add(_nth_weekday(year, 11, 1, 1), "Melbourne Cup Day")
+    christmas, boxing = dt.date(year, 12, 25), dt.date(year, 12, 26)
+    add(christmas, "Christmas Day")
+    add(boxing, "Boxing Day")
+    if christmas.weekday() >= 5:
+        add(_next_free_weekday(christmas + dt.timedelta(days=1), set(holidays)),
+            "Christmas Day (observed)")
+    if boxing.weekday() >= 5:
+        add(_next_free_weekday(boxing + dt.timedelta(days=1), set(holidays)),
+            "Boxing Day (observed)")
+    return holidays.get(day)
+
+
+def non_working_day(day):
+    """Why `day` is not a working day — a public holiday or 'weekend' — else None."""
+    return public_holiday(day) or ("weekend" if day.weekday() >= 5 else None)
+
+
+def is_working_day(day):
+    return non_working_day(day) is None
+
+
+def _job_hunting_task(task):
+    raw = task.get("raw", "")
+    tags = {t.lower() for t in re.findall(r"#(\w+)", raw)}
+    return (bool(tags & {"job", "apply", "interview"})
+            or (task.get("source") or "").startswith("Job Hunting/")
+            or (task.get("queue") or "") == "Job Hunting")
+
+
+def build_top3(jobs, projects, tasks, today, working_day=True):
+    """One P1 per lane — the morning rule: 1 submit • 1 code • 1 study.
+
+    On weekends and public holidays the job lane and job-hunting tasks are left out
+    of the Top 3: recruiters and employers are off, so the brief should not push
+    follow-ups or applications then.
+    """
     top = []
-    if jobs:
+    if working_day and jobs:
         j = jobs[0]
         top.append({"lane": "JOB", "title": f"{j['company']}: {j['stage']}",
                     "action": j.get("next") or "", "priority": j["priority"],
@@ -252,8 +339,9 @@ def build_top3(jobs, projects, tasks, today):
                     "age": (today - p["updated"]).days,
                     "due": f"{due:%d %b}" if due else None,
                     "due_days": (due - today).days if due else None})
-    if tasks:
-        t = tasks[0]
+    eligible_tasks = tasks if working_day else [t for t in tasks if not _job_hunting_task(t)]
+    if eligible_tasks:
+        t = eligible_tasks[0]
         due = t.get("due")
         top.append({"lane": "TASK", "title": t["text"],
                     "action": _task_context(t),
@@ -263,7 +351,9 @@ def build_top3(jobs, projects, tasks, today):
     if len(top) < 3:
         used = {t["title"] for t in top}
         rest = []
-        for lane, items in (("JOB", jobs), ("PROJECT", projects), ("TASK", tasks)):
+        for lane, items in (("JOB", jobs), ("PROJECT", projects), ("TASK", eligible_tasks)):
+            if lane == "JOB" and not working_day:
+                continue
             for it in items:
                 title = (f"{it['company']}: {it['stage']}" if lane == "JOB"
                          else it.get("name") or it.get("text"))
@@ -288,9 +378,13 @@ def build_payload(jobs, projects, tasks, today):
     ranked_projects = rank_projects(projects, today)
     project_priorities = {p["name"]: p["priority"] for p in ranked_projects}
     ranked_tasks, flat_tasks = rank_tasks(tasks, today, project_priorities)
+    working_day = is_working_day(today)
     return {
         "date": today.isoformat(),
-        "top3": build_top3(ranked_jobs, ranked_projects, flat_tasks, today),
+        "working_day": working_day,
+        "public_holiday": public_holiday(today),
+        "top3": build_top3(ranked_jobs, ranked_projects, flat_tasks, today,
+                            working_day=working_day),
         "jobs": ranked_jobs,
         "projects": ranked_projects,
         "tasks": ranked_tasks,

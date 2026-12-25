@@ -31,18 +31,28 @@ else
 fi
 if [[ -n $VOICE ]]; then
   # Voice quality tiers: VoiceStudio (local, cloned voice) → Gemini TTS (cloud)
-  # → macOS say (always works). Start VoiceStudio if it isn't up.
+  # → macOS say (always works). VoiceStudio 0.5.8+'s CLI starts the app headlessly
+  # in the background and auto-quits when idle; fall back to opening the GUI app
+  # only when the CLI isn't installed or PODCAST_VS_NUM_STEP forces the HTTP path.
   # VoiceStudio gets the second opencode pass with supported non-verbal tags; the other
   # tiers read the plain script (they strip tags anyway).
   VS_SCRIPT="$TAGGED_FILE"
   [[ -f $VS_SCRIPT ]] || VS_SCRIPT="$SCRIPT_FILE"
-  if ! curl -sf http://127.0.0.1:3900/health >/dev/null; then
-    echo "starting VoiceStudio"
-    /usr/bin/open -a VoiceStudio
-    for i in {1..60}; do
-      curl -sf http://127.0.0.1:3900/health >/dev/null && break
-      sleep 2
-    done
+  VS_CLI=""
+  for c in "${VOICESTUDIO_BIN:-}" "$(command -v voicestudio 2>/dev/null || true)" \
+           "$HOME/.local/bin/voicestudio" \
+           "/Applications/VoiceStudio.app/Contents/Resources/cli/voicestudio"; do
+    [[ -n $c && -x $c ]] && { VS_CLI="$c"; break; }
+  done
+  if [[ -z $VS_CLI || -n ${PODCAST_VS_NUM_STEP:-} ]]; then
+    if ! curl -sf http://127.0.0.1:3900/health >/dev/null; then
+      echo "starting VoiceStudio"
+      /usr/bin/open -a VoiceStudio
+      for i in {1..60}; do
+        curl -sf http://127.0.0.1:3900/health >/dev/null && break
+        sleep 2
+      done
+    fi
   fi
   if "$PY" "$ROOT/tts_voicestudio.py" "$VS_SCRIPT" "$VOICE"; then
     echo "voice $VOICE (VoiceStudio, performance tags)"

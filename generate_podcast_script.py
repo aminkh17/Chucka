@@ -18,8 +18,9 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-from generate_dashboard import load_jobs, load_projects, load_tasks, load_completed_tasks, clean  # noqa: E402
-from priority import build_payload  # noqa: E402
+from generate_dashboard import (load_jobs, load_projects, load_tasks, load_completed_tasks,
+                                load_git_notes_changed, clean)  # noqa: E402
+from priority import build_payload, public_holiday, non_working_day, is_working_day  # noqa: E402
 
 import envload; envload.load_env()  # noqa: E402
 
@@ -95,10 +96,22 @@ def recent_greetings(limit=3):
     return out
 
 
+def yesterday_script(day):
+    """The plain script spoken on `day`, for continuity and fresh wording."""
+    path = os.path.join(ROOT, "podcast", f"script-{day:%Y-%m-%d}.txt")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+    except OSError:
+        return None
+    return text or None
+
+
 def dashboard_summary():
     jobs, closed, updated = load_jobs()
     projects = load_projects()
     tasks, total = load_tasks()
+    yesterday = TODAY - dt.timedelta(days=1)
 
     # Prefer the ranking the PNG just rendered, so both always agree.
     prio_path = os.path.join(ROOT, "out", f"priorities-{TODAY:%Y-%m-%d}.json")
@@ -117,6 +130,14 @@ def dashboard_summary():
 
     return {
         "jobs_updated": updated.isoformat() if updated else None,
+        "day": {
+            "date": TODAY.isoformat(),
+            "weekday": TODAY.strftime("%A"),
+            "weekend": TODAY.weekday() >= 5,
+            "public_holiday": public_holiday(TODAY),
+            "non_working_reason": non_working_day(TODAY),
+            "working_day": is_working_day(TODAY),
+        },
         "top3": ranked["top3"],
         "active_roles": [
             {"company": j["company"], "role": j["role"], "stage": j["stage"],
@@ -135,9 +156,11 @@ def dashboard_summary():
         ],
         "open_tasks_total": total,
         "yesterday": {
-            "date": (TODAY - dt.timedelta(days=1)).isoformat(),
-            "completed_tasks": load_completed_tasks(TODAY - dt.timedelta(days=1)),
+            "date": yesterday.isoformat(),
+            "completed_tasks": load_completed_tasks(yesterday),
         },
+        "yesterday_script": yesterday_script(yesterday),
+        "yesterday_saved_notes": load_git_notes_changed(yesterday)[:12],
         "study": task_rows(ranked["tasks"]["learn"]),
         "writing": task_rows(ranked["tasks"]["write"]),
         "reviews": task_rows(ranked["tasks"]["review"]),
@@ -172,10 +195,21 @@ Write the script so it is spoken out loud, not read:
    These are dated completions, not things still to do. If the list is empty, briefly say
    "I don't have any recorded completions from yesterday" — never imply you did nothing.
    Do not infer yesterday's achievements from last_edited, total done_tasks, closed jobs,
-   or a shrinking backlog; those do not establish when work was done.
+   yesterday_saved_notes, or a shrinking backlog; those do not establish when work was done.
+   - dashboard.yesterday_script is what you told him in yesterday's episode: use it for continuity
+     and to vary today's angle, but never repeat it and never treat its plans as completed wins.
+   - dashboard.yesterday_saved_notes lists notes touched in yesterday's vault saves (git backups):
+     optional background only — never present them as wins or invent details about them.
 4. Then explain today's priorities clearly, in this order:
-   - "top3": the three must-dos for today — one job, one project, one task. They are
-     already ranked: follow their exact order and explain why each one matters
+   - "top3": today's must-dos (usually one job, one project, one task, but on weekends and public
+     holidays the job lane may be left out). They are already ranked: follow their exact order and
+     explain why each one matters
+   - check dashboard.day: on weekends and public holidays (working_day false), people are off.
+     Do not urge job-hunting follow-ups, applications, or contacting employers or recruiters. If a
+     job or job-hunting task still appears in top3, mention it only briefly as something to pick up
+     on the next working day — never make it the push of the morning.
+   - only describe a next step that is actually in the data: if next_move says to await a response
+     or wait, say you're waiting — never invent a "follow up".
     - briefly add job or project context only if it adds something beyond the Top 3; if one
      has a deadline, say whether it is overdue, due today, or how many days are left
     - mention a study, writing or focus task only if it is an important extra, not a backlog roll-call
@@ -201,6 +235,8 @@ Rules:
   Do not repeat an item across sections or turn the whole briefing into an overdue list.
 - Priority: today's ranked items carry a "priority" — P1 (do first), P2 (next), P3
   (later). The "top3" list is authoritative: never reorder it or promote something else.
+- On weekends and public holidays do not add job-hunting items or push outreach; keep the tone
+  rested and focused on projects, study, writing and rest.
 - Address Amin directly as "you".
 - Output only the script text.
 

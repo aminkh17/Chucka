@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Morning Dashboard: read the Obsidian vault live and render a 1080x1920 PNG."""
-import json, os, re, sys, glob, datetime as dt
+import difflib, json, os, re, sys, glob, datetime as dt
 from PIL import Image, ImageDraw, ImageFont
 
 import envload; envload.load_env()  # noqa: E402
@@ -195,60 +195,125 @@ def load_completed_tasks(day):
 def _git(*args):
     import subprocess
     try:
-        return subprocess.run(["git", "-C", VAULT, *args], capture_output=True, text=True,
-                              timeout=60, check=True).stdout
+        return subprocess.run(["git", "-C", VAULT, "-c", "core.quotepath=false", *args],
+                              capture_output=True, text=True, timeout=60, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return None
 
 
-def load_git_completed_tasks(day):
-    """Tasks that became checked during `day`, per the vault's git history.
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
-    Compares the last commit before the day began with the last commit before it ended,
-    so a task counts only if it was checked at the end of the day but not at the start.
+
+def _visible_note(path):
+    return (bool(path) and path.endswith(".md")
+            and not any(part.startswith(".") for part in path.split("/")))
+
+
+def _git_commits_on(day):
+    """Commits made during the whole local day `day`, oldest first."""
+    if not VAULT or _git("rev-parse", "--git-dir") is None:
+        return []
+    out = _git("log", "--format=%H %ct", "HEAD") or ""
+    start = dt.datetime.combine(day, dt.time.min).timestamp()
+    end = dt.datetime.combine(day + dt.timedelta(days=1), dt.time.min).timestamp()
+    commits = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 2:
+            continue
+        try:
+            timestamp = int(parts[1])
+        except ValueError:
+            continue
+        if start <= timestamp < end:
+            commits.append((timestamp, parts[0]))
+    commits.sort()
+    return [commit for _, commit in commits]
+
+
+def _commit_parent(commit):
+    out = _git("rev-list", "--parents", "-n", "1", commit) or ""
+    parts = out.split()
+    return parts[1] if len(parts) > 1 else EMPTY_TREE
+
+
+def _checked_tasks_at(rev, source):
+    """Checked task text -> line number in `source` at revision `rev`."""
+    text = _git("show", f"{rev}:{source}")
+    if not text:
+        return {}
+    checked = {}
+    fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if marker:
+            token = marker.group(1)
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence):
+                fence = None
+            continue
+        if fence:
+            continue
+        task = re.match(r"^\s*[-*+]\s+\[[xX]\]\s+(.+)$", line.rstrip())
+        if not task:
+            continue
+        label = clean_task(task.group(1))
+        if label and label not in checked:
+            checked[label] = number
+    return checked
+
+
+def load_git_completed_tasks(day):
+    """Tasks that became checked during the whole of `day`, per the vault's git history.
+
+    Walks every commit in the day (there can be several Obsidian Git backups), comparing
+    each changed note with its parent, so completions from different commits all count.
+    Checked tasks that were only moved or reformatted are ignored.
     """
     if not VAULT or _git("rev-parse", "--git-dir") is None:
         return []
-    def commit_before(d):
-        return (_git("rev-list", "-1", f"--before={d.isoformat()} 00:00", "HEAD") or "").strip()
-    end = commit_before(day + dt.timedelta(days=1))
-    if not end:
-        return []
-    start = commit_before(day) or "4b825dc642cb6eb9a060e54bf8d69288fbee4904"  # empty tree
-    if start == end:
-        return []
-    diff = _git("diff", "--unified=0", "--no-color", "--no-renames", start, end, "--", "*.md")
-    if not diff:
-        return []
-    task = re.compile(r"^([+-])\s*[-*+]\s+\[([ xX])\]\s+(.+)$")
-    removed_done, added_done, source, line_no = set(), [], None, 0
-    for line in diff.splitlines():
-        if line.startswith("+++ "):
-            source = line[6:] if line.startswith("+++ b/") else None
+    out, seen = [], set()
+    for commit in _git_commits_on(day):
+        parent = _commit_parent(commit)
+        diff = _git("diff", "--name-only", "--no-renames", parent, commit, "--", "*.md")
+        if not diff:
             continue
-        if line.startswith("--- "):
-            continue
-        hunk = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
-        if hunk:
-            line_no = int(hunk.group(1))
-            continue
-        m = task.match(line)
-        if line.startswith("+"):
-            if m and m.group(2) in "xX" and source and "/." not in "/" + source:
-                added_done.append((source, clean_task(m.group(3)), line_no))
-            line_no += 1
-        elif m and m.group(2) in "xX":
-            removed_done.add(clean_task(m.group(3)))
-    out = []
-    for source, text, number in added_done:
-        if not text or text in removed_done:  # already done; just moved or reformatted
-            continue
-        out.append({
-            "task": text, "completed_date": day.isoformat(),
-            "project": clean(source.split("/")[1]) if source.startswith("Projects/") else "",
-            "source": source, "line": number,
-        })
+        sources = [s.strip() for s in diff.splitlines() if _visible_note(s.strip())]
+        added, removed_done = [], set()
+        for source in sources:
+            before = _checked_tasks_at(parent, source)
+            after = _checked_tasks_at(commit, source)
+            removed_done.update(set(before) - set(after))
+            for text, number in after.items():
+                if text not in before:
+                    added.append((source, text, number))
+        for source, text, number in added:
+            if not text or any(text == old or difflib.SequenceMatcher(None, text, old).ratio() >= 0.65
+                               for old in removed_done):
+                continue  # already done; just moved, reformatted or lightly edited
+            if (source, text) in seen:
+                continue
+            seen.add((source, text))
+            out.append({
+                "task": text, "completed_date": day.isoformat(),
+                "project": clean(source.split("/")[1]) if source.startswith("Projects/") else "",
+                "source": source, "line": number,
+            })
     return out
+
+
+def load_git_notes_changed(day):
+    """Vault notes touched by commits during the whole local day `day`."""
+    notes = set()
+    for commit in _git_commits_on(day):
+        parent = _commit_parent(commit)
+        diff = _git("diff", "--name-only", "--no-renames", parent, commit, "--", "*.md") or ""
+        for source in diff.splitlines():
+            source = source.strip()
+            if _visible_note(source):
+                notes.add(source)
+    return sorted(notes)
 
 # ---------- drawing ----------
 W, H = 1080, 1920

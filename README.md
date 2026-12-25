@@ -29,7 +29,7 @@ run-morning.sh  ─────────────────────�
 ```
 
 - **Dashboard** — reads the vault live and renders with Pillow: jobs from the table in the `JOBS_NOTE` note, projects from `Projects/`, tasks picked up by `#tag`s.
-- **Podcast script** — feeds the same data plus Melbourne weather (wttr.in) to the [opencode](https://opencode.ai) CLI (model configurable), which writes a ~170-word spoken summary with a fresh greeting every day. The last three openings are fed back so it never repeats one. The writing itself carries the mood — informal, friendly, happy, excited and energetic, changing with each section. A **second opencode run** then adds a few of OmniVoice's supported non-verbal sounds (`[laughter]`, `[sigh]`, `[surprise-oh]`, …) without changing a word. Emotion labels such as `[excited]` are **not** used: this engine does not support them and would speak them aloud. The untagged and tagged versions are written to `podcast/script-<date>.txt` and `podcast/script-<date>.tagged.txt`.
+- **Podcast script** — feeds the same data plus Melbourne weather (wttr.in) to the [opencode](https://opencode.ai) CLI (model configurable), which writes a ~170-word spoken summary with a fresh greeting every day. The last three openings are fed back so it never repeats one. Yesterday's script is also passed for continuity without repetition, and on weekends/public holidays the prompt keeps job follow-ups and outreach out of the push. The writing itself carries the mood — informal, friendly, happy, excited and energetic, changing with each section. A **second opencode run** then adds a few of OmniVoice's supported non-verbal sounds (`[laughter]`, `[sigh]`, `[surprise-oh]`, …) without changing a word. Emotion labels such as `[excited]` are **not** used: this engine does not support them and would speak them aloud. The untagged and tagged versions are written to `podcast/script-<date>.txt` and `podcast/script-<date>.tagged.txt`.
 - **Voice** — three tiers, all producing the same output (Ogg/Opus mono, loudness-normalised):
   1. `tts_voicestudio.py` — local [VoiceStudio](https://github.com/debpalash/VoiceStudio) app (OmniVoice engine, `k2-fsa/OmniVoice`): your own cloned voice, performing the occasional supported non-verbal tag (`[laughter]`, `[sigh]`, `[confirmation-en]`, `[question-en]`, `[surprise-ah]`, `[surprise-oh]`, `[dissatisfaction-hnn]`)
   2. `tts_gemini.py` — Google Gemini TTS (`gemini-3.8-flash-tts`): cloud fallback when VoiceStudio is unavailable (reads the plain script; any tags are stripped)
@@ -49,8 +49,11 @@ banded within its lane:
 - **P3** — later
 
 The three P1s — best job, best project, best task — are the day's **Top 3**, matching the
-morning rule (1 submit • 1 code • 1 study). The PNG writes `out/priorities-<date>.json` and
-the podcast generator reads it, so the image and the voice note always agree.
+morning rule (1 submit • 1 code • 1 study). On weekends and Australian/Victorian public
+holidays the job lane and job-hunting tasks are left out of the Top 3: people are off, so the
+board and voice note focus on projects and tasks instead of pushing follow-ups or applications.
+The PNG writes `out/priorities-<date>.json` and the podcast generator reads it, so the image
+and the voice note always agree.
 
 ### Deadlines
 
@@ -77,12 +80,14 @@ completion date anywhere in the vault (nested tasks count too):
 ```
 
 Use the actual day you finished the task. If the vault is a git repository (for example via
-Obsidian Git auto-backups), undated checkmarks also count: a task that was unchecked (or absent)
-in the last commit before yesterday and checked in the last commit before today is a win.
-Checked tasks that were only moved or reformatted are ignored. File edit times and lifetime
-project completion totals cannot establish yesterday's work, so they are not used as wins.
-If none are recorded, the voice says so without implying you did nothing. The PNG and
-today's priority ranking are unchanged.
+Obsidian Git auto-backups), undated checkmarks also count: every commit made across the whole
+day is checked (there are often several backups in one day), and a task counts when it moved
+from unchecked (or absent) to checked in any of them. Checked tasks that were only moved or
+reformatted are ignored. File edit times and lifetime project completion totals cannot
+establish yesterday's work, so they are not used as wins. The voice prompt also receives
+yesterday's script (to keep continuity without repeating it) and the notes touched in
+yesterday's vault saves as optional background, never as wins. If none are recorded, the voice
+says so without implying you did nothing. The PNG and today's priority ranking are unchanged.
 
 ### Task dates and flags
 
@@ -116,7 +121,7 @@ P1 — but an explicit `#p3` / `low` always stays at P3.
 | ffmpeg | voice encoding | `brew install ffmpeg` |
 | [opencode CLI](https://opencode.ai) | writes the podcast script | any reachable model works |
 | [OpenWA](https://open-wa.org) | WhatsApp gateway | separate project; link your session once by scanning a QR code |
-| VoiceStudio *(optional)* | the good voice | profiles are made in its UI; it exposes a local API on port 3900 |
+| VoiceStudio *(optional)* | the good voice | profiles are made in its UI; 0.5.8+ CLI runs headlessly in the background (falls back to local API on port 3900) |
 | Gemini API key *(optional)* | voice fallback | [aistudio.google.com](https://aistudio.google.com), free tier |
 
 ## Setup
